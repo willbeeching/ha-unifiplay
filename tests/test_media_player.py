@@ -66,6 +66,19 @@ async def test_playing_paused_and_idle(
     assert hass.states.get(AMP).state == "idle"
 
 
+# What the metadata fixture fills in, and what a stopped session must take away.
+NOW_PLAYING = (
+    "media_title",
+    "media_artist",
+    "media_album_name",
+    "media_playlist",
+    "media_duration",
+    "media_position",
+    "entity_picture",
+)
+SKIP = MediaPlayerEntityFeature.PREVIOUS_TRACK | MediaPlayerEntityFeature.NEXT_TRACK
+
+
 PLAIN_AND_GROUPED = pytest.mark.parametrize(
     "prefix", ["", "zone_"], ids=["standalone", "zone-host"]
 )
@@ -99,13 +112,23 @@ async def test_stopped_stream_reads_idle_not_paused(
 
     port.emit("info", states[f"{prefix}paused"])
     await settle(hass)
-    assert hass.states.get(kitchen).state == "paused"
-    assert hass.states.get(kitchen).attributes["media_title"] == "Weightless"
+    paused = hass.states.get(kitchen)
+    assert paused.state == "paused"
+    # A pause keeps the session, so the track and its controls stay.
+    for attr in NOW_PLAYING:
+        assert attr in paused.attributes, attr
+    assert paused.attributes["media_title"] == "Weightless"
+    assert paused.attributes["supported_features"] & SKIP
 
     port.emit("info", states[f"{prefix}stopped"])
     await settle(hass)
-    assert hass.states.get(kitchen).state == "idle"
-    assert "app_name" not in hass.states.get(kitchen).attributes
+    stopped = hass.states.get(kitchen)
+    assert stopped.state == "idle"
+    assert "app_name" not in stopped.attributes
+    # No metadata follows a stop, so the old track has to go with the session.
+    for attr in NOW_PLAYING:
+        assert attr not in stopped.attributes, attr
+    assert not stopped.attributes["supported_features"] & SKIP
 
 
 @PLAIN_AND_GROUPED

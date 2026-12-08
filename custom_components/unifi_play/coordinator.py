@@ -332,7 +332,15 @@ class UnifiPlayDeviceState:
         # the last value outlives the session and ``media_player`` reads the
         # stopped stream's stale track as paused. An announcement does not drop
         # it: ``service`` stays in every ``info`` that carries ``announcing``.
-        self.service = body.get("service", "")
+        service = body.get("service", "")
+        if self.service and not service:
+            # The session just ended, and the device sends no ``metadata`` to
+            # say so: without this the idle player keeps the old title, cover
+            # and a working Next button (#79 review). Only on the transition
+            # from a seen ``service``: a source that never reports one (not
+            # yet captured for AirPlay or the PowerAmp) keeps its track.
+            self._clear_now_playing()
+        self.service = service
         if "space" in body:
             self.space = body["space"]
         if "tz" in body:
@@ -393,6 +401,19 @@ class UnifiPlayDeviceState:
             self.sub_phase = body["phase"]
         if "subwoofer" in body:
             self.subwoofer = body["subwoofer"]
+
+    def _clear_now_playing(self) -> None:
+        """Forget the track a finished streaming session left behind."""
+        self.now_playing_song = ""
+        self.now_playing_artist = ""
+        self.now_playing_album = ""
+        self.now_playing_length = 0
+        self.now_playing_current = 0
+        self.now_playing_current_at = None
+        self.now_playing_cover = ""
+        self.can_prev = False
+        self.can_next = False
+        self.playlist = ""
 
     def update_from_metadata(self, body: dict[str, Any]) -> None:
         """Update now-playing state from an MQTT 'metadata' event."""
