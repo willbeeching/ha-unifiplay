@@ -66,6 +66,9 @@ async def test_playing_paused_and_idle(
     assert hass.states.get(AMP).state == "idle"
 
 
+# A live session: the player only shows a track while one exists.
+PLAYING = {"stream_playing": True, "source": "streaming", "service": "spotify"}
+
 # What the metadata fixture fills in, and what a stopped session must take away.
 NOW_PLAYING = (
     "media_title",
@@ -129,6 +132,66 @@ async def test_stopped_stream_reads_idle_not_paused(
     for attr in NOW_PLAYING:
         assert attr not in stopped.attributes, attr
     assert not stopped.attributes["supported_features"] & SKIP
+
+
+@PLAIN_AND_GROUPED
+@pytest.mark.parametrize(
+    "info_first", [True, False], ids=["info-first", "metadata-first"]
+)
+async def test_startup_after_a_stop_shows_no_old_track(
+    hass: HomeAssistant,
+    setup_direct: MockConfigEntry,
+    port: FakeDevice,
+    settle,
+    prefix: str,
+    info_first: bool,
+) -> None:
+    """A fresh start never saw the session end, so nothing was cleared.
+
+    Home Assistant asks for ``metadata`` at startup, and the Port can answer
+    with the last track of a session that has already stopped (#78). Either
+    message can land first; the idle player must show neither the track nor
+    its skip controls.
+    """
+    states = fixture("mqtt_info_port_stream_states.json")
+    kitchen = "media_player.kitchen"
+
+    port.emit("online", {"status": 1})
+    stopped = ("info", states[f"{prefix}stopped"])
+    metadata = ("metadata", fixture("mqtt_metadata.json"))
+    for event, body in (stopped, metadata) if info_first else (metadata, stopped):
+        port.emit(event, body)
+    await settle(hass)
+
+    idle = hass.states.get(kitchen)
+    assert idle.state == "idle"
+    for attr in NOW_PLAYING:
+        assert attr not in idle.attributes, attr
+    assert not idle.attributes["supported_features"] & SKIP
+
+
+@PLAIN_AND_GROUPED
+async def test_startup_into_a_pause_keeps_the_track(
+    hass: HomeAssistant,
+    setup_direct: MockConfigEntry,
+    port: FakeDevice,
+    settle,
+    prefix: str,
+) -> None:
+    """The counterpart: a session that is only paused keeps its track."""
+    states = fixture("mqtt_info_port_stream_states.json")
+    kitchen = "media_player.kitchen"
+
+    port.emit("online", {"status": 1})
+    port.emit("metadata", fixture("mqtt_metadata.json"))
+    port.emit("info", states[f"{prefix}paused"])
+    await settle(hass)
+
+    paused = hass.states.get(kitchen)
+    assert paused.state == "paused"
+    for attr in NOW_PLAYING:
+        assert attr in paused.attributes, attr
+    assert paused.attributes["supported_features"] & SKIP
 
 
 @PLAIN_AND_GROUPED
@@ -228,6 +291,8 @@ async def test_skip_buttons_follow_the_source(
     features = hass.states.get(AMP).attributes["supported_features"]
     assert not features & MediaPlayerEntityFeature.NEXT_TRACK
 
+    amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", {"prev": True, "next": True})
     await settle(hass)
 
@@ -245,6 +310,7 @@ async def test_cover_art_hash_changes_with_the_track(
     frontend kept serving the first track's image forever.
     """
     amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", fixture("mqtt_metadata.json"))
     await settle(hass)
     first = hass.states.get(AMP).attributes["entity_picture"]
@@ -274,6 +340,7 @@ async def test_an_absolute_cover_url_is_left_alone(
     no artwork at all.
     """
     amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", {"cover_path": "https://art.example/cover.jpg"})
     await settle(hass)
 
@@ -306,6 +373,8 @@ async def test_cover_art_is_fetched_by_home_assistant(
     Home Assistant proxies it instead, which is the only reason the artwork
     appears at all.
     """
+    amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", {"cover_path": "cover/current.jpg"})
     await settle(hass)
 
@@ -327,6 +396,8 @@ async def test_a_cover_the_speaker_will_not_serve(
 ) -> None:
     """The path is reported before the file is written often enough to
     matter, and a 404 must not become an exception in the frontend."""
+    amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", {"cover_path": "cover/current.jpg"})
     await settle(hass)
 
@@ -344,6 +415,8 @@ async def test_a_speaker_that_stops_answering_mid_fetch(
 ) -> None:
     import aiohttp
 
+    amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", {"cover_path": "cover/current.jpg"})
     await settle(hass)
 
@@ -500,6 +573,8 @@ async def test_transport_commands(
 async def test_skip_commands_once_the_source_allows_them(
     hass: HomeAssistant, setup_direct: MockConfigEntry, amp: FakeDevice, settle
 ) -> None:
+    amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", {"prev": True, "next": True})
     await settle(hass)
     amp.clear()

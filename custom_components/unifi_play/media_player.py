@@ -205,6 +205,8 @@ class UnifiPlayMediaPlayer(UnifiPlayEntity, MediaPlayerEntity):
         same way.
         """
         features = SUPPORTED_FEATURES
+        if not self._in_session:
+            return features
         ds = self._device_state
         if ds.can_prev:
             features |= MediaPlayerEntityFeature.PREVIOUS_TRACK
@@ -230,6 +232,19 @@ class UnifiPlayMediaPlayer(UnifiPlayEntity, MediaPlayerEntity):
         return MediaPlayerState.IDLE
 
     @property
+    def _in_session(self) -> bool:
+        """Whether the now-playing fields belong to a live session.
+
+        Outside one they are leftovers, and the device does not always clear
+        them: a stop sends no ``metadata``, and after a Home Assistant restart
+        the startup ``metadata`` request can return the last track of a
+        session that has already ended (#78). The coordinator clears them when
+        it sees ``service`` go, but a fresh start never saw it there, so the
+        entity also hides them whenever it is neither playing nor paused.
+        """
+        return self.state in (MediaPlayerState.PLAYING, MediaPlayerState.PAUSED)
+
+    @property
     def volume_level(self) -> float | None:
         return self._device_state.volume / 100.0
 
@@ -239,18 +254,26 @@ class UnifiPlayMediaPlayer(UnifiPlayEntity, MediaPlayerEntity):
 
     @property
     def media_title(self) -> str | None:
+        if not self._in_session:
+            return None
         return self._device_state.now_playing_song or None
 
     @property
     def media_artist(self) -> str | None:
+        if not self._in_session:
+            return None
         return self._device_state.now_playing_artist or None
 
     @property
     def media_album_name(self) -> str | None:
+        if not self._in_session:
+            return None
         return self._device_state.now_playing_album or None
 
     @property
     def media_playlist(self) -> str | None:
+        if not self._in_session:
+            return None
         return self._device_state.playlist or None
 
     @property
@@ -273,11 +296,15 @@ class UnifiPlayMediaPlayer(UnifiPlayEntity, MediaPlayerEntity):
 
     @property
     def media_duration(self) -> int | None:
+        if not self._in_session:
+            return None
         length = self._device_state.now_playing_length
         return length if length > 0 else None
 
     @property
     def media_position(self) -> int | None:
+        if not self._in_session:
+            return None
         pos = self._device_state.now_playing_current
         return pos if pos > 0 else None
 
@@ -289,7 +316,7 @@ class UnifiPlayMediaPlayer(UnifiPlayEntity, MediaPlayerEntity):
         timestamp). Reporting media_position without it leaves the progress
         bar frozen at whatever value arrived last.
         """
-        if self._device_state.now_playing_current <= 0:
+        if not self._in_session or self._device_state.now_playing_current <= 0:
             return None
         return self._device_state.now_playing_current_at
 
@@ -326,7 +353,7 @@ class UnifiPlayMediaPlayer(UnifiPlayEntity, MediaPlayerEntity):
         it as https://{deviceIP}/{filename}.
         """
         cover = self._device_state.now_playing_cover
-        if not cover:
+        if not cover or not self._in_session:
             return None
         if cover.startswith(("http://", "https://")):
             return cover

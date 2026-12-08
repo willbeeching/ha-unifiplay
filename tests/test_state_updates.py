@@ -160,6 +160,10 @@ async def test_metadata_falls_back_to_song(
 ) -> None:
     """Two spellings from two sources, both seen in captures."""
     amp.emit("online", {"status": 1})
+    # The player shows a title only while a session exists.
+    amp.emit(
+        "info", {"stream_playing": True, "source": "streaming", "service": "spotify"}
+    )
     amp.emit("metadata", {"song": "Weightless", "artist": "Marconi Union"})
     await settle(hass)
     assert (
