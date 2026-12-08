@@ -238,10 +238,12 @@ class UnifiPlayMediaPlayer(UnifiPlayEntity, MediaPlayerEntity):
         Outside one they are leftovers, and the device does not always clear
         them: a stop sends no ``metadata``, and after a Home Assistant restart
         the startup ``metadata`` request can return the last track of a
-        session that has already ended (#78). The coordinator clears them when
-        it sees ``service`` go, but a fresh start never saw it there, so the
-        entity also hides them whenever it is neither playing nor paused.
+        session that has already ended (#78). The coordinator clears them on
+        an ``info`` with no session and holds metadata that arrived during
+        none until the next session sends its own.
         """
+        if self._device_state.now_playing_held:
+            return False
         return self.state in (MediaPlayerState.PLAYING, MediaPlayerState.PAUSED)
 
     @property

@@ -171,6 +171,52 @@ async def test_startup_after_a_stop_shows_no_old_track(
 
 
 @PLAIN_AND_GROUPED
+@pytest.mark.parametrize(
+    "info_first", [True, False], ids=["info-first", "metadata-first"]
+)
+async def test_a_new_session_after_startup_waits_for_its_own_track(
+    hass: HomeAssistant,
+    setup_direct: MockConfigEntry,
+    port: FakeDevice,
+    settle,
+    prefix: str,
+    info_first: bool,
+) -> None:
+    """The cached track must not come back when the next session starts.
+
+    Playback can be reported before the new session's ``metadata``; until
+    that arrives the player shows no track, not the one from the startup
+    request.
+    """
+    states = fixture("mqtt_info_port_stream_states.json")
+    kitchen = "media_player.kitchen"
+
+    port.emit("online", {"status": 1})
+    stopped = ("info", states[f"{prefix}stopped"])
+    metadata = ("metadata", fixture("mqtt_metadata.json"))
+    for event, body in (stopped, metadata) if info_first else (metadata, stopped):
+        port.emit(event, body)
+    port.emit("info", states[f"{prefix}playing"])
+    await settle(hass)
+
+    started = hass.states.get(kitchen)
+    assert started.state == "playing"
+    for attr in NOW_PLAYING:
+        assert attr not in started.attributes, attr
+    assert not started.attributes["supported_features"] & SKIP
+
+    port.emit("metadata", {"title": "Next one", "next": True, "prev": True})
+    await settle(hass)
+
+    playing = hass.states.get(kitchen)
+    assert playing.attributes["media_title"] == "Next one"
+    # Nothing from the held track survives into a partial first metadata.
+    assert "media_artist" not in playing.attributes
+    assert "entity_picture" not in playing.attributes
+    assert playing.attributes["supported_features"] & SKIP
+
+
+@PLAIN_AND_GROUPED
 async def test_startup_into_a_pause_keeps_the_track(
     hass: HomeAssistant,
     setup_direct: MockConfigEntry,
