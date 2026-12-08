@@ -327,8 +327,12 @@ class UnifiPlayDeviceState:
         self.announce_name = body.get("test_schedule_announcement_name", "")
         if "info_action" in body:
             self.info_action = body["info_action"]
-        if "service" in body:
-            self.service = body["service"]
+        # Sent only while a streaming session exists, so absence has to CLEAR it
+        # rather than being ignored (UPL-PORT 1.1.13, docs/api.md). Left alone,
+        # the last value outlives the session and ``media_player`` reads the
+        # stopped stream's stale track as paused. An announcement does not drop
+        # it: ``service`` stays in every ``info`` that carries ``announcing``.
+        self.service = body.get("service", "")
         if "space" in body:
             self.space = body["space"]
         if "tz" in body:

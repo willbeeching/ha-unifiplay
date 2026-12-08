@@ -221,7 +221,11 @@ class UnifiPlayMediaPlayer(UnifiPlayEntity, MediaPlayerEntity):
             return MediaPlayerState.PLAYING
         # Paused looks exactly like playing minus the flag: the source is still
         # streaming and the track is still loaded. Anything else is idle.
-        if ds.source == SOURCE_STREAMING and ds.now_playing_song:
+        # ``service`` is what separates a paused session from a stopped one: the
+        # device keeps sending it while a session exists and drops it when the
+        # stream is stopped, but never sends new metadata, so the last track is
+        # still loaded by then.
+        if ds.source == SOURCE_STREAMING and ds.now_playing_song and ds.service:
             return MediaPlayerState.PAUSED
         return MediaPlayerState.IDLE
 

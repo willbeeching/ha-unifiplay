@@ -54,13 +54,125 @@ async def test_playing_paused_and_idle(
     assert hass.states.get(AMP).state == "playing"
 
     amp.emit("metadata", fixture("mqtt_metadata.json"))
-    amp.emit("info", {"stream_playing": False, "source": "streaming"})
+    amp.emit(
+        "info",
+        {"stream_playing": False, "source": "streaming", "service": "spotify"},
+    )
     await settle(hass)
     assert hass.states.get(AMP).state == "paused"
 
     amp.emit("info", {"stream_playing": False, "source": "lineIn"})
     await settle(hass)
     assert hass.states.get(AMP).state == "idle"
+
+
+PLAIN_AND_GROUPED = pytest.mark.parametrize(
+    "prefix", ["", "zone_"], ids=["standalone", "zone-host"]
+)
+
+
+@PLAIN_AND_GROUPED
+async def test_stopped_stream_reads_idle_not_paused(
+    hass: HomeAssistant,
+    setup_direct: MockConfigEntry,
+    port: FakeDevice,
+    settle,
+    prefix: str,
+) -> None:
+    """A stopped stream is idle, not a pause on the last track.
+
+    Captured on a UPL-PORT (see fixtures/PROVENANCE.md). Pausing and stopping
+    send the same ``stream_playing: false`` and ``source: "streaming"``, and
+    the device sends no ``metadata`` on a stop, so the old track is still
+    loaded. The one difference is that ``service`` is dropped from ``info``
+    once the session is gone.
+    """
+    states = fixture("mqtt_info_port_stream_states.json")
+    kitchen = "media_player.kitchen"
+
+    port.emit("online", {"status": 1})
+    port.emit("info", states[f"{prefix}playing"])
+    port.emit("metadata", fixture("mqtt_metadata.json"))
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "playing"
+    assert hass.states.get(kitchen).attributes["app_name"] == "Spotify Connect"
+
+    port.emit("info", states[f"{prefix}paused"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "paused"
+    assert hass.states.get(kitchen).attributes["media_title"] == "Weightless"
+
+    port.emit("info", states[f"{prefix}stopped"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "idle"
+    assert "app_name" not in hass.states.get(kitchen).attributes
+
+
+@PLAIN_AND_GROUPED
+async def test_a_new_session_after_a_stop_plays_again(
+    hass: HomeAssistant,
+    setup_direct: MockConfigEntry,
+    port: FakeDevice,
+    settle,
+    prefix: str,
+) -> None:
+    """``service`` comes back with the next session, so nothing stays latched."""
+    states = fixture("mqtt_info_port_stream_states.json")
+    kitchen = "media_player.kitchen"
+
+    port.emit("online", {"status": 1})
+    port.emit("info", states[f"{prefix}playing"])
+    port.emit("info", states[f"{prefix}stopped"])
+    port.emit("info", states[f"{prefix}playing"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "playing"
+    assert hass.states.get(kitchen).attributes["app_name"] == "Spotify Connect"
+
+
+@PLAIN_AND_GROUPED
+async def test_announcements_do_not_change_the_state(
+    hass: HomeAssistant,
+    setup_direct: MockConfigEntry,
+    port: FakeDevice,
+    settle,
+    prefix: str,
+) -> None:
+    """``service`` stays in ``info`` while an announcement plays.
+
+    So a paused stream is still paused under an announcement, and the device
+    restarts it by itself afterwards (observed on hardware; see the
+    provenance notes). An announcement after a stop leaves it idle: the
+    session is gone, and the announcement does not bring ``service`` back.
+    """
+    states = fixture("mqtt_info_port_stream_states.json")
+    kitchen = "media_player.kitchen"
+
+    port.emit("online", {"status": 1})
+    port.emit("info", states[f"{prefix}playing"])
+    port.emit("metadata", fixture("mqtt_metadata.json"))
+    port.emit("info", states[f"{prefix}paused"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "paused"
+
+    port.emit("info", states[f"{prefix}announcing_paused"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "paused"
+
+    port.emit("info", states[f"{prefix}after_announcement"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "paused"
+
+    port.emit("info", states[f"{prefix}resumed"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "playing"
+
+    port.emit("info", states[f"{prefix}stopped"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "idle"
+
+    port.emit("info", states[f"{prefix}announcing_stopped"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "idle"
 
 
 async def test_metadata_is_surfaced(
