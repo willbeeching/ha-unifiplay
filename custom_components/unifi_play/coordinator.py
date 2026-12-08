@@ -224,6 +224,15 @@ class UnifiPlayDeviceState:
         # greys its buttons out accordingly (#4).
         self.can_prev: bool = False
         self.can_next: bool = False
+        # True while the now-playing fields came from a ``metadata`` that
+        # arrived when the last ``info`` showed no session: the answer to the
+        # startup metadata request can be the last track of a session that
+        # has already ended (#78). Held until metadata arrives during a
+        # session, so a new session never opens on that old track.
+        self.now_playing_held: bool = False
+        # Whether any ``info`` has arrived yet. Before one, a ``metadata`` has
+        # nothing to be judged against and is taken as current.
+        self.info_seen: bool = False
         # Which streaming service is feeding the amp (spotify, airplay, ...) -
         # reported in every info event while streaming.
         self.service: str = ""
@@ -327,8 +336,20 @@ class UnifiPlayDeviceState:
         self.announce_name = body.get("test_schedule_announcement_name", "")
         if "info_action" in body:
             self.info_action = body["info_action"]
-        if "service" in body:
-            self.service = body["service"]
+        # Sent only while a streaming session exists, so absence has to CLEAR it
+        # rather than being ignored (UPL-PORT 1.1.13, docs/api.md). Left alone,
+        # the last value outlives the session and ``media_player`` reads the
+        # stopped stream's stale track as paused. An announcement does not drop
+        # it: ``service`` stays in every ``info`` that carries ``announcing``.
+        self.service = body.get("service", "")
+        self.info_seen = True
+        if not self.in_session:
+            # No session, and the device sends no ``metadata`` to say a stop
+            # happened: without this the idle player keeps the old title,
+            # cover and a working Next button (#79 review). Every such
+            # ``info`` clears, not only the one where ``service`` went: after
+            # a restart the cached track arrives before anything was seen go.
+            self._clear_now_playing()
         if "space" in body:
             self.space = body["space"]
         if "tz" in body:
@@ -390,8 +411,31 @@ class UnifiPlayDeviceState:
         if "subwoofer" in body:
             self.subwoofer = body["subwoofer"]
 
+    @property
+    def in_session(self) -> bool:
+        """Whether a streaming session exists, by the last ``info``."""
+        return bool(self.service) or self.stream_playing
+
+    def _clear_now_playing(self) -> None:
+        """Forget the track a finished streaming session left behind."""
+        self.now_playing_song = ""
+        self.now_playing_artist = ""
+        self.now_playing_album = ""
+        self.now_playing_length = 0
+        self.now_playing_current = 0
+        self.now_playing_current_at = None
+        self.now_playing_cover = ""
+        self.can_prev = False
+        self.can_next = False
+        self.playlist = ""
+        self.now_playing_held = False
+
     def update_from_metadata(self, body: dict[str, Any]) -> None:
         """Update now-playing state from an MQTT 'metadata' event."""
+        if self.now_playing_held and self.in_session:
+            # The first metadata of a new session. It may carry only some
+            # fields, so none of the held track may survive into it.
+            self._clear_now_playing()
         if "title" in body:
             self.now_playing_song = body["title"]
         elif "song" in body:
@@ -413,6 +457,7 @@ class UnifiPlayDeviceState:
             self.can_next = bool(body["next"])
         if "playlist" in body:
             self.playlist = body["playlist"]
+        self.now_playing_held = self.info_seen and not self.in_session
 
     def update_from_online(self, body: dict[str, Any]) -> None:
         """Update online status from an MQTT 'online' event."""

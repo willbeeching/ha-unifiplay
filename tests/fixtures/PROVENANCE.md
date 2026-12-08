@@ -99,3 +99,25 @@ Only verified claims may be relied on by production code.
 - **Verified on hardware:** a device identified over MQTT alone is known only
   by its topic root (`UPL-DEVICE` for Port hardware), and `extra_info` is what
   upgrades it to the real platform and version.
+
+## `mqtt_info_port_stream_states.json`
+
+- **Source:** `info` events logged at debug level from a live Audio Port
+  streaming from Spotify Connect, driven from a phone: play, pause, announce
+  (from the UniFi Play app) while playing, announce while paused, stop,
+  announce after the stop. Captured twice: standalone, and as the host of a
+  one-device zone with the stream sent to the zone (the `zone_*` entries; the
+  `groups` event listed one zone with `dev_count: 1` and `host: true`). Each
+  entry is one whole `info` body as logged. Only `deviceName`, `tz` and the zone id
+  fields (`hosting_group`, `active_group`, `pa_group`) are replaced with test
+  values.
+- **Model / firmware:** UPL-PORT, firmware 1.1.13.c15b468.260812.
+- **Verified on hardware:** the shape of each state. `stream_playing` is true
+  while playing and false while paused, and `service` is present in both.
+  After the stream is stopped, `info` still reports `source: "streaming"` and
+  `stream_playing: false` but carries no `service` key, in all three
+  arrangements, and no `metadata` follows. Every `info` carrying `announcing`
+  also carries `service` while a session exists, and none does after a stop.
+  `after_announcement` and `resumed` are consecutive events: the device
+  restarted a paused stream by itself when the announcement ended.
+- **Not covered:** `airplay`, and a zone with more than one member.

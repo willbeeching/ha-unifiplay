@@ -54,13 +54,257 @@ async def test_playing_paused_and_idle(
     assert hass.states.get(AMP).state == "playing"
 
     amp.emit("metadata", fixture("mqtt_metadata.json"))
-    amp.emit("info", {"stream_playing": False, "source": "streaming"})
+    amp.emit(
+        "info",
+        {"stream_playing": False, "source": "streaming", "service": "spotify"},
+    )
     await settle(hass)
     assert hass.states.get(AMP).state == "paused"
 
     amp.emit("info", {"stream_playing": False, "source": "lineIn"})
     await settle(hass)
     assert hass.states.get(AMP).state == "idle"
+
+
+# A live session: the player only shows a track while one exists.
+PLAYING = {"stream_playing": True, "source": "streaming", "service": "spotify"}
+
+# What the metadata fixture fills in, and what a stopped session must take away.
+NOW_PLAYING = (
+    "media_title",
+    "media_artist",
+    "media_album_name",
+    "media_playlist",
+    "media_duration",
+    "media_position",
+    "entity_picture",
+)
+SKIP = MediaPlayerEntityFeature.PREVIOUS_TRACK | MediaPlayerEntityFeature.NEXT_TRACK
+
+
+PLAIN_AND_GROUPED = pytest.mark.parametrize(
+    "prefix", ["", "zone_"], ids=["standalone", "zone-host"]
+)
+
+
+@PLAIN_AND_GROUPED
+async def test_stopped_stream_reads_idle_not_paused(
+    hass: HomeAssistant,
+    setup_direct: MockConfigEntry,
+    port: FakeDevice,
+    settle,
+    prefix: str,
+) -> None:
+    """A stopped stream is idle, not a pause on the last track.
+
+    Captured on a UPL-PORT (see fixtures/PROVENANCE.md). Pausing and stopping
+    send the same ``stream_playing: false`` and ``source: "streaming"``, and
+    the device sends no ``metadata`` on a stop, so the old track is still
+    loaded. The one difference is that ``service`` is dropped from ``info``
+    once the session is gone.
+    """
+    states = fixture("mqtt_info_port_stream_states.json")
+    kitchen = "media_player.kitchen"
+
+    port.emit("online", {"status": 1})
+    port.emit("info", states[f"{prefix}playing"])
+    port.emit("metadata", fixture("mqtt_metadata.json"))
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "playing"
+    assert hass.states.get(kitchen).attributes["app_name"] == "Spotify Connect"
+
+    port.emit("info", states[f"{prefix}paused"])
+    await settle(hass)
+    paused = hass.states.get(kitchen)
+    assert paused.state == "paused"
+    # A pause keeps the session, so the track and its controls stay.
+    for attr in NOW_PLAYING:
+        assert attr in paused.attributes, attr
+    assert paused.attributes["media_title"] == "Weightless"
+    assert paused.attributes["supported_features"] & SKIP
+
+    port.emit("info", states[f"{prefix}stopped"])
+    await settle(hass)
+    stopped = hass.states.get(kitchen)
+    assert stopped.state == "idle"
+    assert "app_name" not in stopped.attributes
+    # No metadata follows a stop, so the old track has to go with the session.
+    for attr in NOW_PLAYING:
+        assert attr not in stopped.attributes, attr
+    assert not stopped.attributes["supported_features"] & SKIP
+
+
+@PLAIN_AND_GROUPED
+@pytest.mark.parametrize(
+    "info_first", [True, False], ids=["info-first", "metadata-first"]
+)
+async def test_startup_after_a_stop_shows_no_old_track(
+    hass: HomeAssistant,
+    setup_direct: MockConfigEntry,
+    port: FakeDevice,
+    settle,
+    prefix: str,
+    info_first: bool,
+) -> None:
+    """A fresh start never saw the session end, so nothing was cleared.
+
+    Home Assistant asks for ``metadata`` at startup, and the Port can answer
+    with the last track of a session that has already stopped (#78). Either
+    message can land first; the idle player must show neither the track nor
+    its skip controls.
+    """
+    states = fixture("mqtt_info_port_stream_states.json")
+    kitchen = "media_player.kitchen"
+
+    port.emit("online", {"status": 1})
+    stopped = ("info", states[f"{prefix}stopped"])
+    metadata = ("metadata", fixture("mqtt_metadata.json"))
+    for event, body in (stopped, metadata) if info_first else (metadata, stopped):
+        port.emit(event, body)
+    await settle(hass)
+
+    idle = hass.states.get(kitchen)
+    assert idle.state == "idle"
+    for attr in NOW_PLAYING:
+        assert attr not in idle.attributes, attr
+    assert not idle.attributes["supported_features"] & SKIP
+
+
+@PLAIN_AND_GROUPED
+@pytest.mark.parametrize(
+    "info_first", [True, False], ids=["info-first", "metadata-first"]
+)
+async def test_a_new_session_after_startup_waits_for_its_own_track(
+    hass: HomeAssistant,
+    setup_direct: MockConfigEntry,
+    port: FakeDevice,
+    settle,
+    prefix: str,
+    info_first: bool,
+) -> None:
+    """The cached track must not come back when the next session starts.
+
+    Playback can be reported before the new session's ``metadata``; until
+    that arrives the player shows no track, not the one from the startup
+    request.
+    """
+    states = fixture("mqtt_info_port_stream_states.json")
+    kitchen = "media_player.kitchen"
+
+    port.emit("online", {"status": 1})
+    stopped = ("info", states[f"{prefix}stopped"])
+    metadata = ("metadata", fixture("mqtt_metadata.json"))
+    for event, body in (stopped, metadata) if info_first else (metadata, stopped):
+        port.emit(event, body)
+    port.emit("info", states[f"{prefix}playing"])
+    await settle(hass)
+
+    started = hass.states.get(kitchen)
+    assert started.state == "playing"
+    for attr in NOW_PLAYING:
+        assert attr not in started.attributes, attr
+    assert not started.attributes["supported_features"] & SKIP
+
+    port.emit("metadata", {"title": "Next one", "next": True, "prev": True})
+    await settle(hass)
+
+    playing = hass.states.get(kitchen)
+    assert playing.attributes["media_title"] == "Next one"
+    # Nothing from the held track survives into a partial first metadata.
+    assert "media_artist" not in playing.attributes
+    assert "entity_picture" not in playing.attributes
+    assert playing.attributes["supported_features"] & SKIP
+
+
+@PLAIN_AND_GROUPED
+async def test_startup_into_a_pause_keeps_the_track(
+    hass: HomeAssistant,
+    setup_direct: MockConfigEntry,
+    port: FakeDevice,
+    settle,
+    prefix: str,
+) -> None:
+    """The counterpart: a session that is only paused keeps its track."""
+    states = fixture("mqtt_info_port_stream_states.json")
+    kitchen = "media_player.kitchen"
+
+    port.emit("online", {"status": 1})
+    port.emit("metadata", fixture("mqtt_metadata.json"))
+    port.emit("info", states[f"{prefix}paused"])
+    await settle(hass)
+
+    paused = hass.states.get(kitchen)
+    assert paused.state == "paused"
+    for attr in NOW_PLAYING:
+        assert attr in paused.attributes, attr
+    assert paused.attributes["supported_features"] & SKIP
+
+
+@PLAIN_AND_GROUPED
+async def test_a_new_session_after_a_stop_plays_again(
+    hass: HomeAssistant,
+    setup_direct: MockConfigEntry,
+    port: FakeDevice,
+    settle,
+    prefix: str,
+) -> None:
+    """``service`` comes back with the next session, so nothing stays latched."""
+    states = fixture("mqtt_info_port_stream_states.json")
+    kitchen = "media_player.kitchen"
+
+    port.emit("online", {"status": 1})
+    port.emit("info", states[f"{prefix}playing"])
+    port.emit("info", states[f"{prefix}stopped"])
+    port.emit("info", states[f"{prefix}playing"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "playing"
+    assert hass.states.get(kitchen).attributes["app_name"] == "Spotify Connect"
+
+
+@PLAIN_AND_GROUPED
+async def test_announcements_do_not_change_the_state(
+    hass: HomeAssistant,
+    setup_direct: MockConfigEntry,
+    port: FakeDevice,
+    settle,
+    prefix: str,
+) -> None:
+    """``service`` stays in ``info`` while an announcement plays.
+
+    So a paused stream is still paused under an announcement, and the device
+    restarts it by itself afterwards (observed on hardware; see the
+    provenance notes). An announcement after a stop leaves it idle: the
+    session is gone, and the announcement does not bring ``service`` back.
+    """
+    states = fixture("mqtt_info_port_stream_states.json")
+    kitchen = "media_player.kitchen"
+
+    port.emit("online", {"status": 1})
+    port.emit("info", states[f"{prefix}playing"])
+    port.emit("metadata", fixture("mqtt_metadata.json"))
+    port.emit("info", states[f"{prefix}paused"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "paused"
+
+    port.emit("info", states[f"{prefix}announcing_paused"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "paused"
+
+    port.emit("info", states[f"{prefix}after_announcement"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "paused"
+
+    port.emit("info", states[f"{prefix}resumed"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "playing"
+
+    port.emit("info", states[f"{prefix}stopped"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "idle"
+
+    port.emit("info", states[f"{prefix}announcing_stopped"])
+    await settle(hass)
+    assert hass.states.get(kitchen).state == "idle"
 
 
 async def test_metadata_is_surfaced(
@@ -93,6 +337,8 @@ async def test_skip_buttons_follow_the_source(
     features = hass.states.get(AMP).attributes["supported_features"]
     assert not features & MediaPlayerEntityFeature.NEXT_TRACK
 
+    amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", {"prev": True, "next": True})
     await settle(hass)
 
@@ -110,6 +356,7 @@ async def test_cover_art_hash_changes_with_the_track(
     frontend kept serving the first track's image forever.
     """
     amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", fixture("mqtt_metadata.json"))
     await settle(hass)
     first = hass.states.get(AMP).attributes["entity_picture"]
@@ -139,6 +386,7 @@ async def test_an_absolute_cover_url_is_left_alone(
     no artwork at all.
     """
     amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", {"cover_path": "https://art.example/cover.jpg"})
     await settle(hass)
 
@@ -171,6 +419,8 @@ async def test_cover_art_is_fetched_by_home_assistant(
     Home Assistant proxies it instead, which is the only reason the artwork
     appears at all.
     """
+    amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", {"cover_path": "cover/current.jpg"})
     await settle(hass)
 
@@ -192,6 +442,8 @@ async def test_a_cover_the_speaker_will_not_serve(
 ) -> None:
     """The path is reported before the file is written often enough to
     matter, and a 404 must not become an exception in the frontend."""
+    amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", {"cover_path": "cover/current.jpg"})
     await settle(hass)
 
@@ -209,6 +461,8 @@ async def test_a_speaker_that_stops_answering_mid_fetch(
 ) -> None:
     import aiohttp
 
+    amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", {"cover_path": "cover/current.jpg"})
     await settle(hass)
 
@@ -365,6 +619,8 @@ async def test_transport_commands(
 async def test_skip_commands_once_the_source_allows_them(
     hass: HomeAssistant, setup_direct: MockConfigEntry, amp: FakeDevice, settle
 ) -> None:
+    amp.emit("online", {"status": 1})
+    amp.emit("info", PLAYING)
     amp.emit("metadata", {"prev": True, "next": True})
     await settle(hass)
     amp.clear()

@@ -490,6 +490,33 @@ Event names and body shapes:
 }
 ```
 
+`service` (`spotify`, `airplay`, ...) is present only while a streaming session
+exists, playing or paused. When the stream is stopped, the next `info` still has
+`"source": "streaming"` and `"stream_playing": false` but **no `service` key**,
+and no `metadata` follows, so the last track's metadata is still the newest the
+device has sent. A paused session and a stopped one therefore differ only in
+`service`.
+
+Captured on UPL-PORT firmware 1.1.13.c15b468.260812, streaming from Spotify
+Connect, in three arrangements: standalone, as the host of a one-device zone
+(confirmed by the `groups` event), and streaming to that zone. All three behave
+the same for `service`. The zone adds `hosting_group`, `active_group`,
+`sync_devices` and `app_group_status` (`spotify_connected` while a session
+exists, `spotify_disconnected` after a stop), and `info_action` reads
+`set_play_group` or `set_connected_app_group` instead of `set_play`.
+
+An announcement does not touch `service`: every `info` that carries
+`announcing` also carries `service` while a session exists, and none does after
+a stop. Over a playing stream the device pauses it for the announcement and
+resumes it afterwards. Over a **paused** stream the device also resumes
+playback once the announcement ends (seen standalone and in a zone, about 0.2 s
+and 2 s after `announcing` clears). Observed only: nobody tapped play and Home
+Assistant sent no command, but the `info` is the same either way, so this
+cannot be told apart from a play from the app in the log alone.
+
+Not yet checked: `airplay`, and a zone with more than one member (do members
+send `service` themselves?).
+
 Other events: `metadata`, `extra_info`, `equalizer`, `groups`, `alarms`,
 `quiet_hours`, `sub_audio`, `voice_enhancement`, `streaming_timeout`,
 `announce_chime`, `announcement_vol`, `tos`, `admin_lock`, `online`,
